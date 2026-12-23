@@ -1,0 +1,338 @@
+@font-face {
+    font-family: "CustomFont";
+    src: url("font.woff2") format("woff2");
+    font-display: swap;
+}
+
+/* Just the letters on the front page, small enough to build into it. */
+@font-face {
+    font-family: "CustomFont";
+    src: url("font-front.woff2") format("woff2");
+    font-display: block;
+    unicode-range: U+20, U+2C, U+5B, U+5D, U+61, U+63-69, U+6C-70, U+72-74;
+}
+
+/* Impact if the machine has it, otherwise the closest free match. */
+@font-face {
+    font-family: "Meme";
+    src: local("Impact"), url("anton.woff2") format("woff2");
+}
+
+* {
+    box-sizing: border-box;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+body {
+    font-family: "CustomFont", sans-serif;
+    line-height: 1.4;
+    font-size: 16px;
+    color: #2c2c2c;
+    background: #ffffff;
+    padding: 0 16px;
+    margin: 24px auto;
+    max-width: 1200px;
+}
+
+h2 {
+    margin: 0;
+}
+
+.header-icon {
+    width: 22px;
+    height: 22px;
+    vertical-align: -4px;
+    margin-right: 6px;
+}
+
+.header-row,
+.layers-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+}
+
+.tools {
+    gap: 4px 22px;
+    margin: 12px 0;
+}
+
+button {
+    font: inherit;
+    color: #66b2a6;
+    background: none;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+button:hover {
+    text-decoration: underline;
+}
+
+button:focus-visible {
+    outline: 1px solid #66b2a6;
+    outline-offset: 2px;
+}
+
+.toggle,
+.remove {
+    color: #888888;
+}
+
+.toggle[aria-pressed="true"] {
+    color: #66b2a6;
+}
+
+button:disabled {
+    color: #cccccc;
+    cursor: default;
+    text-decoration: none;
+}
+
+.error {
+    color: #b04040;
+    margin: 12px 0;
+}
+
+#keys {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 4px 16px;
+    margin: 0 0 12px;
+    padding: 6px 0 6px 12px;
+    border-left: 2px solid #66b2a6;
+    font-size: 12px;
+    color: #777777;
+}
+
+kbd {
+    font-family: inherit;
+    color: #2c2c2c;
+    background: #f4f6f6;
+    padding: 1px 4px;
+    border-radius: 2px;
+}
+
+.workspace {
+    display: flex;
+    align-items: flex-start;
+    gap: 24px;
+}
+
+#stage-wrap {
+    flex: 1;
+    min-width: 0;
+}
+
+#stage {
+    position: relative;
+    margin: 0 auto;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    outline: 1px solid #eeeeee;
+}
+
+#canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+/* The textarea and the mirror must wrap identically: the canvas draws the
+   lines measured in the mirror, and the textarea only supplies the caret. */
+.type {
+    position: absolute;
+    top: 0;
+    left: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    text-align: center;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    text-rendering: geometricPrecision;
+}
+
+#typing {
+    resize: none;
+    overflow: hidden;
+    outline: none;
+    background: none;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    caret-color: #66b2a6;
+    border-radius: 0;
+    pointer-events: none;
+    transform-origin: 0 0;
+}
+
+#typing::selection {
+    background: rgba(102, 178, 166, 0.45);
+}
+
+#mirror {
+    position: fixed;
+    left: -99999px;
+    visibility: hidden;
+}
+
+#guides div {
+    position: absolute;
+    background: #66b2a6;
+    outline: 1px solid rgba(255, 255, 255, 0.7);
+    pointer-events: none;
+}
+
+#frame {
+    position: absolute;
+    top: 0;
+    left: 0;
+    border: 1px solid #66b2a6;
+    outline: 1px solid rgba(255, 255, 255, 0.7);
+    pointer-events: none;
+}
+
+#frame i {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    margin: -5px;
+    background: #ffffff;
+    border: 1px solid #66b2a6;
+    pointer-events: auto;
+}
+
+/* A bigger target than the square you see. */
+#frame i::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+}
+
+#frame[data-handles="none"] i,
+#frame[data-handles="image"] i[data-h="w"],
+#frame[data-handles="image"] i[data-h="e"] {
+    display: none;
+}
+
+i[data-h="nw"] { left: 0; top: 0; cursor: nwse-resize; }
+i[data-h="ne"] { left: 100%; top: 0; cursor: nesw-resize; }
+i[data-h="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
+i[data-h="se"] { left: 100%; top: 100%; cursor: nwse-resize; }
+i[data-h="w"] { left: 0; top: 50%; cursor: ew-resize; }
+i[data-h="e"] { left: 100%; top: 50%; cursor: ew-resize; }
+
+aside {
+    width: 200px;
+    flex-shrink: 0;
+}
+
+#layers {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+    border-top: 1px solid #eeeeee;
+}
+
+#layers li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 6px;
+    border-bottom: 1px solid #eeeeee;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+#layers li.selected {
+    background: #f1f8f6;
+    box-shadow: inset 2px 0 0 #66b2a6;
+}
+
+#layers.dragging li {
+    cursor: grabbing;
+}
+
+#layers .hint .name {
+    color: #999999;
+}
+
+#layers canvas {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+}
+
+#layers .name {
+    flex: 1;
+    min-width: 0;
+    color: inherit;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: inherit;
+    text-decoration: none;
+}
+
+@media (min-width: 481px) {
+    body {
+        font-size: 14px;
+    }
+}
+
+@media (max-width: 700px) {
+    body {
+        margin: 16px auto;
+    }
+
+    .workspace {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    #stage-wrap {
+        flex: none;
+    }
+
+    aside {
+        width: auto;
+    }
+
+    .row {
+        row-gap: 10px;
+    }
+}
+
+.touch {
+    display: none;
+}
+
+/* Phones have nothing to press cmd+v with, and no use for a list of keys. */
+@media (hover: none) {
+    .touch {
+        display: inline;
+    }
+
+    .desk,
+    #help {
+        display: none;
+    }
+}

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="referrer" content="no-referrer" />
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'none'"
+        />
+        <title>images</title>
+        <link rel="icon" type="image/svg+xml" href="icon.svg" />
+        <link rel="preload" href="font.woff2" as="font" type="font/woff2" crossorigin />
+        <link rel="stylesheet" href="style.css" />
+        <script defer src="app.js"></script>
+    </head>
+    <body>
+        <div class="header-row">
+            <h2><img src="icon.svg" alt="" class="header-icon" />images</h2>
+            <div id="file-actions" class="row" hidden>
+                <button type="button" id="new" title="shift+n">[new]</button>
+                <button type="button" id="copy">[copy]</button>
+                <button type="button" id="save">[save]</button>
+            </div>
+        </div>
+
+        <p id="error" class="error" role="alert" hidden></p>
+
+        <p id="empty">
+            <span class="desk">paste an image, drop one, or</span>
+            <span class="touch"><button type="button" id="paste">[paste]</button> an image or</span>
+            <button type="button" id="choose">[choose a file]</button>
+        </p>
+        <input type="file" id="file" accept="image/*" multiple hidden />
+
+        <div id="editor" hidden>
+            <div class="row tools">
+                <button type="button" id="add-text" title="t">[+ text]</button>
+                <button type="button" id="add-image" title="i">[+ image]</button>
+                <button type="button" id="paste-image" class="touch">[paste]</button>
+                <span class="row group">
+                    <span>size</span>
+                    <button type="button" id="smaller" title="-" aria-label="smaller">[-]</button>
+                    <button type="button" id="bigger" title="+" aria-label="bigger">[+]</button>
+                </span>
+                <span class="row group">
+                    <button type="button" class="toggle" id="white" title="w">[white]</button>
+                    <button type="button" class="toggle" id="black" title="b">[black]</button>
+                    <button type="button" class="toggle" id="outline" title="o">[outline]</button>
+                </span>
+                <button type="button" class="toggle" id="caption" title="c">[caption bar]</button>
+                <button type="button" class="toggle" id="help" title="?" aria-label="keyboard shortcuts" aria-controls="keys">[?]</button>
+            </div>
+
+            <div id="keys" hidden>
+                <div><kbd>t</kbd> text</div>
+                <div><kbd>i</kbd> image</div>
+                <div><kbd>c</kbd> caption bar</div>
+                <div><kbd>w</kbd> white</div>
+                <div><kbd>b</kbd> black</div>
+                <div><kbd>o</kbd> outline</div>
+                <div><kbd>-</kbd> <kbd>+</kbd> size</div>
+                <div><kbd>arrows</kbd> nudge</div>
+                <div><kbd>j</kbd> <kbd>k</kbd> select layer below, above</div>
+                <div><kbd>[</kbd> <kbd>]</kbd> move layer down, up</div>
+                <div><kbd>enter</kbd> edit text</div>
+                <div><kbd>esc</kbd> stop typing, then deselect</div>
+                <div><kbd>delete</kbd> remove layer</div>
+                <div><kbd><span class="mod">cmd</span>+c</kbd> copy</div>
+                <div><kbd><span class="mod">cmd</span>+s</kbd> save</div>
+                <div><kbd><span class="mod">cmd</span>+z</kbd> undo</div>
+                <div><kbd>shift+n</kbd> new</div>
+                <div>hold <kbd class="mod">cmd</kbd> to drag without sticking</div>
+            </div>
+
+            <div class="workspace">
+                <div id="stage-wrap">
+                    <div id="stage">
+                        <canvas id="canvas"></canvas>
+                        <textarea
+                            id="typing"
+                            class="type"
+                            aria-label="text"
+                            autocomplete="off"
+                            autocapitalize="off"
+                            spellcheck="false"
+                            hidden
+                        ></textarea>
+                        <div id="guides"></div>
+                        <div id="frame" hidden>
+                            <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
+                            <i data-h="w"></i><i data-h="e"></i>
+                        </div>
+                    </div>
+                </div>
+
+                <aside>
+                    <div class="layers-head">
+                        <span>layers</span>
+                        <span class="row">
+                            <button type="button" id="up" title="]">[up]</button>
+                            <button type="button" id="down" title="[">[down]</button>
+                        </span>
+                    </div>
+                    <ul id="layers"></ul>
+                </aside>
+            </div>
+        </div>
+        <div id="mirror" class="type" aria-hidden="true"></div>
+    </body>
+</html>
