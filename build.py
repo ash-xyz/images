@@ -98,7 +98,6 @@ def main():
     html = replace(html, "script-src 'self'", f"script-src 'self' {csp_hash(js)}")
     html = replace(html, "style-src 'self'", f"style-src {csp_hash(css)}")
     html = replace(html, "font-src 'self'", "font-src 'self' data:")
-    html = replace(html, "img-src 'self' blob:", "img-src 'self' blob: data:")
     html = replace(html, '<img src="icon.svg"', f'<img src="{data_uri(SRC / "icon.svg", "image/svg+xml")}"')
     html = replace(html, 'href="icon.svg"', f'href="{names["icon.svg"]}"')
     html = replace(html, 'href="font.woff2"', f'href="{names["font.woff2"]}"')

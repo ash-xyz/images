@@ -6,7 +6,7 @@ onmessage = ({ data: { id, decode, frame } }) => {
     try {
         if (decode) {
             const gif = readGIF(new Uint8Array(decode));
-            postMessage({ id, result: gif }, gif.frames.map((f) => f.pixels.buffer));
+            postMessage({ id, result: gif }, gif ? gif.frames.map((f) => f.pixels.buffer) : []);
         } else {
             const result = writeFrame(frame);
             postMessage({ id, result }, [result.buffer]);
@@ -19,6 +19,8 @@ onmessage = ({ data: { id, decode, frame } }) => {
 /* ---------- reading ----------
    Frames stay as palette indexes, a quarter of the memory of full colour.
    The page turns them into pixels as they play. Times are in 1/100s. */
+const MOST = 2 ** 30; // pixels over all frames; a tiny file can claim any size
+
 function readGIF(b) {
     if (b[0] !== 0x47 || b[1] !== 0x49 || b[2] !== 0x46) throw new Error("not a GIF");
     const u16 = (p) => b[p] | (b[p + 1] << 8);
@@ -44,6 +46,7 @@ function readGIF(b) {
     };
 
     const frames = [];
+    let size = 0;
     let control = { delay: 0, disposal: 0, clear: -1 };
     while (p < b.length) {
         const block = b[p++];
@@ -66,6 +69,8 @@ function readGIF(b) {
             if (control.clear >= 0) f.colors[control.clear] = 0;
             f.delay = control.delay < 2 ? 10 : control.delay; // as browsers do
             const min = b[p++];
+            size += f.w * f.h;
+            if (min > 8 || size > MOST) return null; // not a real GIF
             const from = p;
             skip();
             const packed = new Uint8Array(p - from);

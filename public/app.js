@@ -539,9 +539,11 @@ async function decode(blob) {
     try {
         return await createImageBitmap(blob);
     } catch {
-        // SVGs, mostly.
+        // SVGs, mostly. From a blob address, one with HTML inside can't be saved.
         const img = new Image();
-        img.src = URL.createObjectURL(blob);
+        img.src = blob.type === "image/svg+xml"
+            ? "data:image/svg+xml," + encodeURIComponent(await blob.text())
+            : URL.createObjectURL(blob);
         try {
             await img.decode();
         } finally {
@@ -565,6 +567,7 @@ async function load(blob) {
     const bytes = await blob.arrayBuffer(); // for the draft
     if (blob.type === "image/gif") {
         const gif = await gifWorker(0)({ decode: bytes });
+        if (gif === null) throw new Error("not a real GIF"); // undefined may be a misnamed PNG
         if (gif && gif.frames.length > 1) {
             const player = new Player(gif);
             player.show(0);
@@ -643,7 +646,7 @@ addEventListener("paste", (e) => {
         e.preventDefault();
         addImages(files);
         // Browsers only copy a GIF's current frame.
-        if (files[0].type === "image/png" && /<img[^>]+src=["'][^"']*\.gif/i.test(data.getData("text/html"))) {
+        if (files[0].type === "image/png" && /<img[^>]+src=["'][^"']*\.gif/i.test(data.getData("text/html").slice(0, 5000))) {
             fail("That GIF was copied as a still. Save it and drop the file in to keep it moving.");
         }
     } else if (!editing) {
@@ -999,6 +1002,12 @@ const hold = (id) =>
             .catch(() => done(false));
     });
 
+function dropDraft(id) {
+    const tx = db.transaction(["drafts", "blobs"], "readwrite");
+    tx.objectStore("drafts").delete(id);
+    tx.objectStore("blobs").delete(blobsOf(id));
+}
+
 async function restoreDraft() {
     const opening = indexedDB.open("images", 1);
     opening.onupgradeneeded = () => {
@@ -1030,26 +1039,39 @@ async function restoreDraft() {
 
     const old = Date.now() - 7 * 24 * 3600 * 1000;
     for (const id of others) {
-        if (id !== mine && byId.get(id).time < old && (await hold(id))) {
-            const tx = db.transaction(["drafts", "blobs"], "readwrite");
-            tx.objectStore("drafts").delete(id);
-            tx.objectStore("blobs").delete(blobsOf(id));
-        }
+        if (id !== mine && byId.get(id).time < old && (await hold(id))) dropDraft(id);
     }
 
     const found = byId.get(mine);
     if (!found) return;
+
+    // A picture too big for this device would crash the tab on every visit, so
+    // two crashes in a row drop the draft. Leaving the page isn't a crash.
+    const key = "opening-" + mine;
+    const crashes = +localStorage.getItem(key) || 0;
+    const settled = () => localStorage.removeItem(key);
+    if (crashes >= 2) {
+        settled();
+        dropDraft(mine);
+        return;
+    }
+    localStorage.setItem(key, crashes + 1);
+    addEventListener("pagehide", settled, { once: true });
+
     const blobs = db.transaction("blobs").objectStore("blobs");
     const wanted = [...new Set(found.layers.map((l) => l.asset).filter(Boolean))];
     const stored = await Promise.all(wanted.map((id) => result(blobs.get([mine, id]))));
     nextId = Math.max(nextId, ...wanted, ...found.layers.map((l) => l.id)) + 1;
-    const loaded = await Promise.all(stored.map(({ type, bytes }) => load(new Blob([bytes], { type }))));
     const assets = new Map();
-    loaded.forEach((asset, i) => {
-        asset.id = wanted[i];
-        kept.add(asset.id);
-        assets.set(asset.id, asset);
-    });
+    // Three at a time: a phone may not have room to decode a pile of photos.
+    for (let i = 0; i < stored.length; i += 3) {
+        const some = stored.slice(i, i + 3).map(({ type, bytes }) => load(new Blob([bytes], { type })));
+        for (const [k, asset] of (await Promise.all(some)).entries()) {
+            asset.id = wanted[i + k];
+            kept.add(asset.id);
+            assets.set(asset.id, asset);
+        }
+    }
     doc = {
         w: found.w, h: found.h, sel: found.sel,
         layers: found.layers.map((l) => (l.asset ? { ...l, asset: assets.get(l.asset) } : l)),
@@ -1057,6 +1079,7 @@ async function restoreDraft() {
     history = [clone(doc)];
     at = 0;
     render();
+    setTimeout(settled, 1000);
 }
 
 /* ---------- pointer ---------- */
