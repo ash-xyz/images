@@ -708,7 +708,7 @@ function finished() {
     return d;
 }
 
-// Chrome runs toBlob in idle time and can sit on it for seconds, so the PNG is
+// Chrome runs toBlob in idle time and can sit on it for seconds, so images are
 // encoded in a worker. toBlob is the fallback.
 let encoder;
 function getEncoder() {
@@ -716,16 +716,20 @@ function getEncoder() {
     return encoder;
 }
 
-async function encode(c) {
+async function encode(c, type) {
+    const options = { type, quality: 0.92 }; // PNGs ignore the quality
     let blob;
     if (getEncoder()) {
         const bitmap = await createImageBitmap(c);
-        blob = await encoder({ bitmap }, [bitmap]);
+        blob = await encoder({ bitmap, options }, [bitmap]);
     }
-    return blob || new Promise((done) => c.toBlob(done, "image/png"));
+    return blob || new Promise((done) => c.toBlob(done, type, options.quality));
 }
 
-async function exportPNG() {
+// A photo is several times bigger as a PNG, and was a JPEG to begin with.
+const photo = () => doc.layers.find((l) => l.base).asset.blob.type === "image/jpeg";
+
+async function exportStill(type) {
     const d = finished();
     const bar = barHeight(d);
     const full = new Map();
@@ -739,7 +743,7 @@ async function exportPNG() {
     c.height = Math.floor((d.h + bar) * s);
     paint(c.getContext("2d"), s, bar, (a) => full.get(a) || a.preview, d);
     for (const src of full.values()) if (src.close) src.close();
-    const blob = await encode(c);
+    const blob = await encode(c, type);
     if (!blob) throw new Error("export failed");
     return blob;
 }
@@ -894,7 +898,7 @@ function flash(word) {
 async function copyImage() {
     try {
         // Safari needs the promise handed over during the click itself.
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": exportPNG() })]);
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": exportStill("image/png") })]);
         fail("");
         flash(gifsIn(doc).length ? "copied one frame" : "copied"); // clipboards don't take GIFs
     } catch {
@@ -915,8 +919,9 @@ async function saveImage() {
             const moving = gifsIn(doc).length > 0;
             const blob = moving
                 ? await exportGIF((n) => ($("save").textContent = `[saving ${n}%]`))
-                : await exportPNG();
-            file = new File([blob], moving ? "meme.gif" : "meme.png", { type: blob.type });
+                : await exportStill(photo() ? "image/jpeg" : "image/png");
+            const ending = { "image/gif": "gif", "image/jpeg": "jpg" }[blob.type] || "png";
+            file = new File([blob], "meme." + ending, { type: blob.type });
         }
         if (IOS && navigator.canShare && navigator.canShare({ files: [file] })) await share(file);
         else download(file);
