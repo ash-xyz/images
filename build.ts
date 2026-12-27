@@ -74,8 +74,8 @@ export async function build(out: string, { dev = false } = {}) {
     html = replace(html, "</body>", `<script>${js}</script>\n</body>`);
     await write("index.html", html);
 
-    // Anton is left out: most computers have Impact, and it's kept once it's used.
-    const FILES = JSON.stringify(["./", font, icon, encode, gif]);
+    // Everything, Anton included: phones don't have Impact.
+    const FILES = JSON.stringify(["./", font, anton, icon, encode, gif]);
     const version = short(html + (await script("workers/sw.ts", true, { FILES })));
     await write("sw.js", await script("workers/sw.ts", true, { FILES, VERSION: `"images-${version}"` }));
 }

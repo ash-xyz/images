@@ -30,12 +30,11 @@ test("nothing in the page points at a file that isn't there", () => {
 test("the security policy allows this script and stylesheet, and no others", () => {
     const policy = html.match(/Content-Security-Policy"\s+content="([^"]+)"/)![1]!;
     const rules = Object.fromEntries(policy.split("; ").map((r) => [r.split(" ")[0], r.split(" ").slice(1).join(" ")]));
-    const script = html.match(/<script>([\s\S]*)<\/script>/)![1]!;
-    const style = html.match(/<style>([\s\S]*)<\/style>/)![1]!;
+    const inside = (tag: string) => html.split(`<${tag}>`)[1]!.split(`</${tag}>`)[0]!;
     expect(rules).toEqual({
         "default-src": "'none'",
-        "script-src": `'self' ${hash(script)}`,
-        "style-src": hash(style),
+        "script-src": `'self' ${hash(inside("script"))}`,
+        "style-src": hash(inside("style")),
         "font-src": "'self' data:",
         "img-src": "'self' blob: data:",
         "base-uri": "'none'",
@@ -43,9 +42,10 @@ test("the security policy allows this script and stylesheet, and no others", () 
     });
 });
 
-test("the offline copy lists files that exist", async () => {
+test("the offline copy has everything the page could need", async () => {
     const list = (await text("sw.js")).match(/\["\.\/"[^\]]*\]/)![0];
-    for (const f of JSON.parse(list).slice(1)) expect(files).toContain(f);
+    const needed = files.filter((f) => !["index.html", "sw.js", "anton-OFL.txt"].includes(f));
+    expect(JSON.parse(list).slice(1).sort()).toEqual(needed.sort());
 });
 
 test("building twice gives the same thing", async () => {
