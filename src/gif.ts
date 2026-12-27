@@ -1,30 +1,17 @@
-"use strict";
+// Reads and writes GIFs. Runs in a worker (see workers/gif.ts).
 
-// Reads and writes GIFs. Runs in a worker, and only loads once there's a GIF.
-
-onmessage = ({ data: { id, decode, frame } }) => {
-    try {
-        if (decode) {
-            const gif = readGIF(new Uint8Array(decode));
-            postMessage({ id, result: gif }, gif ? gif.frames.map((f) => f.pixels.buffer) : []);
-        } else {
-            const result = writeFrame(frame);
-            postMessage({ id, result }, [result.buffer]);
-        }
-    } catch {
-        postMessage({ id });
-    }
-};
+import type { FrameToWrite, Gif, GifFrame } from "./types";
 
 /* ---------- reading ----------
    Frames stay as palette indexes, a quarter of the memory of full colour.
    The page turns them into pixels as they play. Times are in 1/100s. */
 const MOST = 2 ** 30; // pixels over all frames; a tiny file can claim any size
 
-function readGIF(b) {
+// Null if it isn't a real GIF, though it says it is.
+export function readGIF(b: Uint8Array): Gif | null {
     if (b[0] !== 0x47 || b[1] !== 0x49 || b[2] !== 0x46) throw new Error("not a GIF");
-    const u16 = (p) => b[p] | (b[p + 1] << 8);
-    const palette = (p, n) => {
+    const u16 = (p: number) => b[p] | (b[p + 1] << 8);
+    const palette = (p: number, n: number) => {
         const colors = new Uint32Array(256); // 0xAABBGGRR; missing entries stay clear
         for (let i = 0; i < n; i++, p += 3) {
             colors[i] = (0xff000000 | (b[p + 2] << 16) | (b[p + 1] << 8) | b[p]) >>> 0;
@@ -45,7 +32,7 @@ function readGIF(b) {
         p++;
     };
 
-    const frames = [];
+    const frames: GifFrame[] = [];
     let size = 0;
     let control = { delay: 0, disposal: 0, clear: -1 };
     while (p < b.length) {
@@ -57,19 +44,19 @@ function readGIF(b) {
             }
             skip();
         } else if (block === 0x2c) {
-            const f = { x: u16(p), y: u16(p + 2), w: u16(p + 4), h: u16(p + 6), disposal: control.disposal };
+            const [x, y, fw, fh] = [u16(p), u16(p + 2), u16(p + 4), u16(p + 6)];
             const flags = b[p + 8];
             p += 9;
-            f.colors = shared.slice();
+            let colors = shared.slice();
             if (flags & 0x80) {
                 const n = 2 << (flags & 7);
-                f.colors = palette(p, n);
+                colors = palette(p, n);
                 p += n * 3;
             }
-            if (control.clear >= 0) f.colors[control.clear] = 0;
-            f.delay = control.delay < 2 ? 10 : control.delay; // as browsers do
+            if (control.clear >= 0) colors[control.clear] = 0;
+            const delay = control.delay < 2 ? 10 : control.delay; // as browsers do
             const min = b[p++];
-            size += f.w * f.h;
+            size += fw * fh;
             if (min > 8 || size > MOST) return null; // not a real GIF
             const from = p;
             skip();
@@ -80,11 +67,11 @@ function readGIF(b) {
                 packed.set(part, n);
                 n += part.length;
             }
-            f.pixels = unpack(packed.subarray(0, n), min, f.w * f.h);
-            if (flags & 0x40) f.pixels = uninterlace(f.pixels, f.w, f.h);
-            w = w || f.w;
-            h = h || f.h;
-            frames.push(f);
+            let pixels = unpack(packed.subarray(0, n), min, fw * fh);
+            if (flags & 0x40) pixels = uninterlace(pixels, fw, fh);
+            w = w || fw;
+            h = h || fh;
+            frames.push({ x, y, w: fw, h: fh, disposal: control.disposal, delay, colors, pixels });
             control = { delay: 0, disposal: 0, clear: -1 };
         } else if (block === 0x3b) {
             break;
@@ -95,10 +82,10 @@ function readGIF(b) {
     return { w, h, frames, starts, total };
 }
 
-function uninterlace(from, w, h) {
+function uninterlace(from: Uint8Array, w: number, h: number) {
     const to = new Uint8Array(from.length);
     let row = 0;
-    for (const [start, step] of [[0, 8], [4, 8], [2, 4], [1, 2]]) {
+    for (const [start, step] of [[0, 8], [4, 8], [2, 4], [1, 2]] as const) {
         for (let y = start; y < h; y += step, row++) to.set(from.subarray(row * w, (row + 1) * w), y * w);
     }
     return to;
@@ -108,7 +95,7 @@ const prefix = new Uint16Array(4096);
 const suffix = new Uint8Array(4096);
 const length = new Uint16Array(4096);
 
-function unpack(data, min, n) {
+function unpack(data: Uint8Array, min: number, n: number) {
     const out = new Uint8Array(n);
     const clear = 1 << min;
     for (let i = 0; i < clear; i++) {
@@ -172,7 +159,7 @@ function unpack(data, min, n) {
 /* ---------- writing ----------
    One frame at a time, each with its own colours, so frames can be shared out
    between workers. Clear pixels mean "same as the last frame". */
-function writeFrame({ pixels, x, y, w, h, delay, disposal }) {
+export function writeFrame({ pixels, x, y, w, h, delay, disposal }: FrameToWrite) {
     const { colors, indexes } = reduce(new Uint32Array(pixels));
     const clear = colors.length;
     let bits = 2;
@@ -201,7 +188,7 @@ const HASH = 8192;
 const keys = new Int32Array(HASH);
 const values = new Uint16Array(HASH);
 
-function pack(indexes, min) {
+function pack(indexes: Uint8Array, min: number) {
     const out = new Uint8Array(indexes.length * 1.5 + 64);
     const clear = 1 << min;
     let size = min + 1;
@@ -209,7 +196,7 @@ function pack(indexes, min) {
     let buffer = 0;
     let bits = 0;
     let o = 0;
-    const emit = (code) => {
+    const emit = (code: number) => {
         buffer |= code << bits;
         bits += size;
         while (bits >= 8) {
@@ -252,16 +239,16 @@ function pack(indexes, min) {
 }
 
 // At most 255 colours, leaving one for clear.
-function reduce(pixels) {
+function reduce(pixels: Uint32Array) {
     return exact(pixels) || nearest(pixels);
 }
 
-function exact(pixels) {
+function exact(pixels: Uint32Array) {
     const indexes = new Uint8Array(pixels.length);
     const seen = new Int32Array(1024).fill(-1);
     const at = new Uint8Array(1024);
-    const colors = [];
-    const clear = [];
+    const colors: number[] = [];
+    const clear: number[] = [];
     for (let i = 0; i < pixels.length; i++) {
         const c = pixels[i] & 0xffffff;
         if (pixels[i] >>> 31 === 0) {
@@ -287,11 +274,11 @@ const count = new Float64Array(65536);
 const sums = [0, 1, 2].map(() => new Float64Array(65536));
 const group = new Uint8Array(65536);
 
-function nearest(pixels) {
-    const bin = (c) => ((c & 0xf8) << 8) | ((c >> 5) & 0x7e0) | ((c >> 19) & 0x1f);
+function nearest(pixels: Uint32Array) {
+    const bin = (c: number) => ((c & 0xf8) << 8) | ((c >> 5) & 0x7e0) | ((c >> 19) & 0x1f);
     count.fill(0);
     for (const s of sums) s.fill(0);
-    const used = [];
+    const used: number[] = [];
     for (let i = 0; i < pixels.length; i++) {
         const c = pixels[i];
         if (c >>> 31 === 0) continue;
@@ -301,7 +288,7 @@ function nearest(pixels) {
         sums[1][k] += (c >> 8) & 255;
         sums[2][k] += (c >> 16) & 255;
     }
-    const measure = (bins) => {
+    const measure = (bins: number[]) => {
         const g = { bins, spread: 0, axis: 0, mean: [0, 0, 0] };
         let n = 0;
         for (const k of bins) n += count[k];
@@ -331,8 +318,8 @@ function nearest(pixels) {
         for (let i = 1; i < groups.length; i++) if (groups[i].spread > groups[pick].spread) pick = i;
         const { bins, axis, mean, spread } = groups[pick];
         if (spread < 1e-6) break;
-        const low = [];
-        const high = [];
+        const low: number[] = [];
+        const high: number[] = [];
         for (const k of bins) (sums[axis][k] / count[k] <= mean[axis] ? low : high).push(k);
         if (!low.length || !high.length) {
             groups[pick].spread = 0;

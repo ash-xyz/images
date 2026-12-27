@@ -1,0 +1,18 @@
+{
+    "name": "images",
+    "private": true,
+    "type": "module",
+    "packageManager": "bun@1.5.0",
+    "scripts": {
+        "dev": "bun --watch dev.ts",
+        "build": "bun build.ts",
+        "check": "bun --bun tsc && bun --bun tsc -p src && bun --bun tsc -p src/workers",
+        "test": "bun test --parallel=4 --timeout 30000",
+        "browsers": "bun --bun playwright install --only-shell chromium webkit"
+    },
+    "devDependencies": {
+        "@types/bun": "1.5.0",
+        "playwright": "1.66.1",
+        "typescript": "7.1.2"
+    }
+}

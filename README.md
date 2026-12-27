@@ -2,16 +2,22 @@
 
 Paste an image or GIF, put text on it, copy or save it back out. Press `?` for the keys.
 
-To work on it, serve `public/` as it is:
+It's TypeScript, built with [Bun](https://bun.sh), and ships no packages. The ones in `package.json` are only for checking and testing.
 
-    python3 -m http.server 8000 -d public
+    bun install           # once
+    bun run browsers      # once, downloads the browsers for the tests
+    bun run dev           # http://localhost:8000, rebuilt on every load
+    bun run check         # types
+    bun run test          # everything, in Chromium and WebKit
 
-`python3 build.py` makes the real site in `dist/`: one minified page with its styles, code and first font inside, so it shows up in a single request. `sw.js` then keeps it on the device, so later visits don't touch the network. A new version appears on the visit after it's downloaded. Pushing to `main` builds and deploys to GitHub Pages.
+`bun run build` makes the real site in `dist/`: one minified page with its styles, code and first font inside, so it shows up in a single request. A service worker then keeps it on the device, so later visits don't touch the network. A new version appears on the visit after it's downloaded. Pushing to `main` runs the tests, and deploys to GitHub Pages if they pass.
 
-- `app.js`: everything on the page. The current meme is kept in IndexedDB, one draft per tab.
-- `encode.js`: worker that writes PNGs, or JPEGs when saving over a photo.
-- `gif.js`: worker that reads and writes GIFs, loaded the first time one is opened.
+- `src/app.ts`: everything on the page. The current meme is kept in IndexedDB, one draft per tab.
+- `src/gif.ts`: reads and writes GIFs.
+- `src/workers/encode.ts`: writes PNGs, or JPEGs when saving over a photo.
+- `src/workers/gif.ts`: runs `gif.ts` off the page, loaded the first time a GIF is opened.
+- `src/workers/sw.ts`: the service worker.
 
-`anton.woff2` is a subset of [Anton](https://fonts.google.com/specimen/Anton) (SIL Open Font License, see `public/anton-OFL.txt`), used where Impact isn't installed.
+`anton.woff2` is a subset of [Anton](https://fonts.google.com/specimen/Anton) (SIL Open Font License, see `src/anton-OFL.txt`), used where Impact isn't installed.
 
 `font-front.woff2` holds only the letters on the front page. If that text changes, remake it and its `unicode-range` in `style.css`; any missing letter falls back to `font.woff2`.

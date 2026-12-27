@@ -1,11 +1,14 @@
-"use strict";
+import type { EncodeWorker, FrameToWrite, Gif, GifWorker } from "./types";
 
-const $ = (id) => document.getElementById(id);
-const canvas = $("canvas");
-const ctx = canvas.getContext("2d");
+declare const BUILT: boolean | undefined; // set by build.ts
+
+const $ = (id: string) => document.getElementById(id)!;
+const button = (id: string) => $(id) as HTMLButtonElement;
+const canvas = $("canvas") as HTMLCanvasElement;
+const ctx = canvas.getContext("2d")!;
 const stage = $("stage");
 const frame = $("frame");
-const typing = $("typing");
+const typing = $("typing") as HTMLTextAreaElement;
 const mirror = $("mirror");
 const list = $("layers");
 
@@ -22,21 +25,72 @@ const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
    caption bar sits at negative y and nothing moves when it comes and goes.
    Layers are plain objects, bottom first. Image pixels live in `asset`, which
    never changes, so a snapshot for undo is a shallow copy. */
-let doc = { w: 0, h: 0, layers: [], sel: 0 };
+interface Asset {
+    id: number;
+    blob: Blob;
+    bytes: ArrayBuffer;
+    preview: Picture; // what we draw while editing
+    reduced?: boolean; // the preview is smaller than the original
+    gif?: Gif;
+    player?: Player;
+    thumb: HTMLCanvasElement;
+    w: number;
+    h: number;
+}
+type Picture = ImageBitmap | HTMLImageElement | HTMLCanvasElement;
+type MovingAsset = Asset & { gif: Gif; player: Player };
+
+interface TextLayer {
+    id: number;
+    type: "text";
+    text: string;
+    fresh?: boolean; // nobody has typed over it yet
+    caption?: boolean;
+    x: number;
+    y: number;
+    w: number;
+    size: number;
+    color: string;
+    outline: boolean;
+    asset?: undefined;
+    base?: undefined;
+}
+interface ImageLayer {
+    id: number;
+    type: "image";
+    asset: Asset;
+    base?: boolean; // the first image, which everything else sits on
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    fresh?: undefined;
+    caption?: undefined;
+}
+type Layer = TextLayer | ImageLayer;
+
+interface Doc {
+    w: number;
+    h: number;
+    layers: Layer[];
+    sel: number;
+}
+
+let doc: Doc = { w: 0, h: 0, layers: [], sel: 0 };
 let editing = false;
 let scale = 1; // CSS pixels per unit
 let nextId = 1;
 
 const selected = () => doc.layers.find((l) => l.id === doc.sel);
-const caption = (d = doc) => d.layers.find((l) => l.caption);
-const isText = (l) => !!l && l.type === "text";
+const isText = (l: Layer | undefined): l is TextLayer => !!l && l.type === "text";
+const caption = (d = doc) => d.layers.find((l): l is TextLayer => !!l.caption);
 
-let history = [];
+let history: Doc[] = [];
 let at = -1;
 let lastTag = "";
 let lastTime = 0;
 
-const clone = (d) => ({ ...d, layers: d.layers.map((l) => ({ ...l })) });
+const clone = (d: Doc): Doc => ({ ...d, layers: d.layers.map((l) => ({ ...l })) });
 
 // Call after a change. Quick repeats with the same tag become one undo step.
 function save(tag = "") {
@@ -57,7 +111,7 @@ function changed() {
     if (!saving) $("save").textContent = "[save]";
 }
 
-function travel(step) {
+function travel(step: number) {
     if (!history[at + step]) return;
     at += step;
     lastTag = "";
@@ -72,25 +126,26 @@ function travel(step) {
 }
 
 /* ---------- text layout ---------- */
-const font = (l, size) =>
+const font = (l: TextLayer, size: number) =>
     l.caption
         ? `700 ${size}px "Helvetica Neue", Helvetica, Arial, sans-serif`
         : `400 ${size}px Meme, Impact, sans-serif`;
 
-const layouts = new Map();
-const layoutKey = (l) => `${l.caption ? 1 : 0}|${l.size}|${l.w}|${l.text}`;
+type Line = [text: string, start: number]; // where its first character is in the whole text
+const layouts = new Map<string, Line[]>();
+const layoutKey = (l: TextLayer) => `${l.caption ? 1 : 0}|${l.size}|${l.w}|${l.text}`;
 
 // The browser breaks the lines, so they match the textarea exactly.
-function layout(l) {
+function layout(l: TextLayer): Line[] {
     const key = layoutKey(l);
     let out = layouts.get(key);
     if (out) return out;
 
     const px = l.size * scale;
     mirror.style.font = font(l, px);
-    mirror.style.lineHeight = LINE;
+    mirror.style.lineHeight = `${LINE}`;
     mirror.style.width = l.w * scale + "px";
-    out = []; // [text, index of its first character]
+    out = [];
     const range = document.createRange();
     let base = 0;
     for (const para of l.text.split("\n")) {
@@ -98,9 +153,9 @@ function layout(l) {
         if (!para || mirror.offsetHeight < px * LINE * 1.5) {
             out.push([para, base]);
         } else {
-            const node = mirror.firstChild;
+            const node = mirror.firstChild!;
             let start = 0;
-            let top = null;
+            let top: number | null = null;
             let i = 0;
             for (const ch of para) {
                 range.setStart(node, i);
@@ -126,7 +181,7 @@ function layout(l) {
     return out;
 }
 
-const heightOf = (l) => (isText(l) ? layout(l).length * l.size * LINE : l.h);
+const heightOf = (l: Layer) => (isText(l) ? layout(l).length * l.size * LINE : l.h);
 
 // Keeps the caption in its bar and returns the bar's height.
 function barHeight(d = doc) {
@@ -140,7 +195,9 @@ function barHeight(d = doc) {
 }
 
 /* ---------- drawing ---------- */
-function drawText(c, l) {
+type Context = CanvasRenderingContext2D;
+
+function drawText(c: Context, l: TextLayer) {
     const lines = layout(l);
     c.font = font(l, l.size);
     c.textAlign = "center";
@@ -161,7 +218,9 @@ function drawText(c, l) {
 }
 
 // Used for both the screen and the export.
-function paint(c, s, bar, pixels, d = doc) {
+type Pixels = (a: Asset) => Picture;
+
+function paint(c: Context, s: number, bar: number, pixels: Pixels, d: Pick<Doc, "w" | "layers"> = doc) {
     if (bar) {
         c.setTransform(s, 0, 0, s, 0, 0);
         c.fillStyle = "#ffffff";
@@ -170,7 +229,7 @@ function paint(c, s, bar, pixels, d = doc) {
     paintLayers(c, s, bar, pixels, d.layers);
 }
 
-function paintLayers(c, s, bar, pixels, layers) {
+function paintLayers(c: Context, s: number, bar: number, pixels: Pixels, layers: Layer[]) {
     c.setTransform(s, 0, 0, s, 0, bar * s);
     c.imageSmoothingQuality = "high";
     for (const l of layers) {
@@ -179,7 +238,7 @@ function paintLayers(c, s, bar, pixels, layers) {
     }
 }
 
-function paintScreen(bar) {
+function paintScreen(bar: number) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     paint(ctx, scale * (devicePixelRatio || 1), bar, (a) => a.preview);
@@ -231,7 +290,7 @@ function draw() {
     drawLayers();
 }
 
-function placeFrame(bar) {
+function placeFrame(bar: number) {
     const l = selected();
     frame.hidden = !l;
     drawGuides(bar);
@@ -245,9 +304,9 @@ function placeFrame(bar) {
     frame.style.width = w + "px";
     frame.style.height = h + "px";
     frame.dataset.handles = l.base || l.caption ? "none" : l.type;
-    if (editing) {
+    if (editing && isText(l)) {
         typing.style.font = font(l, l.size * scale);
-        typing.style.lineHeight = LINE;
+        typing.style.lineHeight = `${LINE}`;
         typing.style.width = w + "px";
         // Impact is taller than its line; without the slack the textarea scrolls.
         typing.style.height = h + l.size * scale * 0.3 + "px";
@@ -255,8 +314,8 @@ function placeFrame(bar) {
     }
 }
 
-function drawGuides(bar) {
-    const px = (n) => n * scale + "px";
+function drawGuides(bar: number) {
+    const px = (n: number) => n * scale + "px";
     $("guides").replaceChildren(...(drag?.guides || []).map(({ axis, at, from, to }) => {
         const div = document.createElement("div");
         const s = div.style;
@@ -269,20 +328,25 @@ function drawGuides(bar) {
 /* ---------- playing GIFs ----------
    Each GIF has one canvas, moved on to whichever frame is due. */
 class Player {
-    constructor(gif) {
+    gif: Gif;
+    canvas = document.createElement("canvas");
+    ctx: Context;
+    image: ImageData;
+    pixels: Uint32Array;
+    at = -1;
+    under: Uint32Array | null = null; // what a "restore previous" frame covered
+
+    constructor(gif: Gif) {
         this.gif = gif;
-        this.canvas = document.createElement("canvas");
         this.canvas.width = gif.w;
         this.canvas.height = gif.h;
-        this.ctx = this.canvas.getContext("2d");
+        this.ctx = this.canvas.getContext("2d")!;
         this.image = this.ctx.createImageData(gif.w, gif.h);
         this.pixels = new Uint32Array(this.image.data.buffer);
-        this.at = -1;
-        this.under = null; // what a "restore previous" frame covered
     }
 
     // Frames build on each other, so going back means starting over.
-    show(i) {
+    show(i: number) {
         if (i === this.at) return false;
         if (i < this.at) {
             this.pixels.fill(0);
@@ -301,7 +365,7 @@ class Player {
             const bottom = Math.min(gif.h, last.y + last.h);
             for (let y = last.y; y < bottom; y++) pixels.fill(0, y * gif.w + last.x, y * gif.w + right);
         } else if (last && last.disposal === 3) {
-            pixels.set(this.under);
+            pixels.set(this.under!);
         }
         const f = gif.frames[++this.at];
         if (f.disposal === 3) this.under = pixels.slice();
@@ -318,16 +382,16 @@ class Player {
     }
 }
 
-const gifsIn = (d) => [...new Set(d.layers.map((l) => l.asset).filter((a) => a && a.gif))];
+const gifsIn = (d: Doc) => [...new Set(d.layers.map((l) => l.asset).filter((a): a is MovingAsset => !!a?.gif))];
 
-function frameAt(gif, time) {
+function frameAt(gif: Gif, time: number) {
     const t = time % gif.total;
     let i = gif.frames.length - 1;
     while (gif.starts[i] > t) i--;
     return i;
 }
 
-let playTimer;
+let playTimer: number | undefined;
 
 // Shows the frames that are due, and comes back when the next one is.
 function playGIFs() {
@@ -351,25 +415,25 @@ function playGIFs() {
 }
 
 /* ---------- toolbar and layer list ---------- */
-function press(id, on, enabled) {
-    $(id).setAttribute("aria-pressed", on);
-    $(id).disabled = !enabled;
+function press(id: string, on: boolean, enabled: boolean) {
+    button(id).setAttribute("aria-pressed", `${on}`);
+    button(id).disabled = !enabled;
 }
 
 function drawTools() {
     const l = selected();
     const t = isText(l);
-    $("smaller").disabled = $("bigger").disabled = !t;
+    button("smaller").disabled = button("bigger").disabled = !t;
     press("white", t && l.color === "#ffffff", t);
     press("black", t && l.color === "#000000", t);
     press("outline", t && l.outline, t);
     press("caption", !!caption(), true);
-    const i = doc.layers.indexOf(l);
-    $("up").disabled = !l || i === doc.layers.length - 1;
-    $("down").disabled = !l || i === 0;
+    const i = l ? doc.layers.indexOf(l) : -1;
+    button("up").disabled = !l || i === doc.layers.length - 1;
+    button("down").disabled = !l || i === 0;
 }
 
-const rows = new Map();
+const rows = new Map<number, HTMLLIElement>();
 
 function drawLayers() {
     const n = doc.layers.length;
@@ -380,7 +444,7 @@ function drawLayers() {
         let li = rows.get(l.id);
         if (!li) {
             li = document.createElement("li");
-            li.dataset.id = l.id;
+            li.dataset.id = `${l.id}`;
             if (l.asset) li.append(l.asset.thumb);
             const name = document.createElement("button");
             name.type = "button";
@@ -397,7 +461,7 @@ function drawLayers() {
             rows.set(l.id, li);
         }
         const label = isText(l) ? l.text.replace(/\s+/g, " ") || " " : l.base ? "background" : "image";
-        const name = li.querySelector(".name");
+        const name = li.querySelector(".name")!;
         if (name.textContent !== label) name.textContent = label;
         li.classList.toggle("selected", l.id === doc.sel);
         li.classList.toggle("hint", !!l.fresh);
@@ -412,7 +476,7 @@ function drawLayers() {
 }
 
 /* ---------- editing ---------- */
-function edit(l, from = l.text.length, to = from) {
+function edit(l: TextLayer, from = l.text.length, to = from) {
     doc.sel = l.id;
     editing = true;
     typing.hidden = false; // can't focus it while it's hidden
@@ -441,13 +505,13 @@ function stopEditing() {
     render();
 }
 
-function select(id) {
+function select(id: number) {
     if (doc.sel !== id) stopEditing();
     doc.sel = id;
     render();
 }
 
-function remove(l) {
+function remove(l: Layer | undefined) {
     if (!l || l.base) return;
     editing = false;
     typing.blur();
@@ -457,7 +521,7 @@ function remove(l) {
     render();
 }
 
-function moveLayer(l, to) {
+function moveLayer(l: Layer, to: number) {
     const from = doc.layers.indexOf(l);
     to = Math.max(0, Math.min(doc.layers.length - 1, to));
     if (from < 0 || from === to) return false;
@@ -467,7 +531,7 @@ function moveLayer(l, to) {
     return true;
 }
 
-function textLayer(place) {
+function textLayer(place: "top" | "middle" | "bottom"): TextLayer {
     const size = Math.max(12, Math.min(doc.w, doc.h) * 0.13);
     const h = size * LINE;
     const y = { top: doc.h * 0.03, bottom: doc.h * 0.97 - h, middle: (doc.h - h) / 2 }[place];
@@ -481,7 +545,7 @@ function addText() {
     stopEditing();
     // Top, then bottom, then the middle.
     const texts = doc.layers.filter((l) => isText(l) && !l.caption);
-    const mid = (l) => l.y + heightOf(l) / 2;
+    const mid = (l: Layer) => l.y + heightOf(l) / 2;
     const place = !texts.some((l) => mid(l) < doc.h / 3) ? "top"
         : !texts.some((l) => mid(l) > (doc.h * 2) / 3) ? "bottom" : "middle";
     const l = textLayer(place);
@@ -511,7 +575,7 @@ function toggleCaption() {
     edit(l);
 }
 
-function style(change, tag) {
+function style(change: (l: TextLayer) => void, tag?: string) {
     const l = selected();
     if (!isText(l)) return;
     change(l);
@@ -519,9 +583,9 @@ function style(change, tag) {
     render();
 }
 
-const paintText = (color) => style((l) => (l.color = color));
+const paintText = (color: string) => style((l) => (l.color = color));
 const toggleOutline = () => style((l) => (l.outline = !l.outline));
-const resizeText = (f) =>
+const resizeText = (f: number) =>
     style((l) => {
         l.size = Math.max(8, Math.min(doc.w, l.size * f));
     }, "size" + doc.sel);
@@ -535,7 +599,7 @@ function startOver() {
 }
 
 /* ---------- images in ---------- */
-async function decode(blob) {
+async function decode(blob: Blob) {
     try {
         return await createImageBitmap(blob);
     } catch {
@@ -553,17 +617,21 @@ async function decode(blob) {
     }
 }
 
-function shrink(src, w, h) {
+function shrink(src: Picture, w: number, h: number) {
     const c = document.createElement("canvas");
     c.width = Math.max(1, Math.round(w));
     c.height = Math.max(1, Math.round(h));
-    const x = c.getContext("2d");
+    const x = c.getContext("2d")!;
     x.imageSmoothingQuality = "high";
     x.drawImage(src, 0, 0, c.width, c.height);
     return c;
 }
 
-async function load(blob) {
+const release = (src: Picture) => {
+    if ("close" in src) src.close();
+};
+
+async function load(blob: Blob): Promise<Asset> {
     const bytes = await blob.arrayBuffer(); // for the draft
     if (blob.type === "image/gif") {
         const gif = await gifWorker(0)({ decode: bytes });
@@ -576,29 +644,28 @@ async function load(blob) {
         }
     }
     const src = await decode(blob);
-    const w = src.naturalWidth || src.width;
-    const h = src.naturalHeight || src.height;
+    const [w, h] = "naturalWidth" in src ? [src.naturalWidth, src.naturalHeight] : [src.width, src.height];
     if (!w || !h) throw new Error("empty image");
     const f = Math.min(1, PREVIEW / Math.max(w, h));
     const preview = f < 1 ? shrink(src, w * f, h * f) : src;
-    if (f < 1 && src.close) src.close(); // exporting decodes the original again
+    if (f < 1) release(src); // exporting decodes the original again
     return { id: nextId++, blob, bytes, preview, reduced: f < 1, thumb: thumbnail(preview, w, h), w, h };
 }
 
-function thumbnail(src, w, h) {
+function thumbnail(src: Picture, w: number, h: number) {
     const thumb = document.createElement("canvas");
     thumb.width = thumb.height = 56;
     const t = Math.min(56 / w, 56 / h);
-    const c = thumb.getContext("2d");
+    const c = thumb.getContext("2d")!;
     c.imageSmoothingQuality = "high";
     c.drawImage(src, (56 - w * t) / 2, (56 - h * t) / 2, w * t, h * t);
     return thumb;
 }
 
-function place(asset) {
+function place(asset: Asset) {
     getEncoder(); // so it's ready by the time they save
     stopEditing();
-    const l = { id: nextId++, type: "image", asset, x: 0, y: 0, w: asset.w, h: asset.h };
+    const l: ImageLayer = { id: nextId++, type: "image", asset, x: 0, y: 0, w: asset.w, h: asset.h };
     if (!doc.layers.length) {
         l.base = true;
         doc = { w: asset.w, h: asset.h, layers: [l], sel: 0 };
@@ -622,12 +689,12 @@ function place(asset) {
     }
 }
 
-function fail(message) {
+function fail(message: string) {
     $("error").textContent = message;
     $("error").hidden = !message;
 }
 
-function addImages(files) {
+function addImages(files: Iterable<File | Blob>) {
     const images = [...files].filter((f) => f.type.startsWith("image/"));
     fail(images.length ? "" : "That isn't an image.");
     for (const f of images) {
@@ -639,7 +706,7 @@ function addImages(files) {
 }
 
 addEventListener("paste", (e) => {
-    const data = e.clipboardData;
+    const data = e.clipboardData!;
     if (editing && data.getData("text/plain")) return; // ordinary text paste
     const files = [...data.files];
     if (files.length) {
@@ -657,7 +724,7 @@ addEventListener("paste", (e) => {
 // For phones, which have no key to paste with.
 async function pasteImage() {
     try {
-        const files = [];
+        const files: Blob[] = [];
         for (const item of await navigator.clipboard.read()) {
             const type = item.types.find((t) => t.startsWith("image/"));
             if (type) files.push(await item.getType(type));
@@ -672,30 +739,31 @@ async function pasteImage() {
 addEventListener("dragover", (e) => e.preventDefault());
 addEventListener("drop", (e) => {
     e.preventDefault();
-    addImages(e.dataTransfer.files);
+    addImages(e.dataTransfer!.files);
 });
 
-$("file").addEventListener("change", (e) => {
-    if (e.target.files.length) addImages(e.target.files);
-    e.target.value = "";
+const picker = $("file") as HTMLInputElement;
+picker.addEventListener("change", () => {
+    if (picker.files!.length) addImages(picker.files!);
+    picker.value = "";
 });
 
 /* ---------- images out ---------- */
 
 // Starts a worker and returns a function that asks it things. The answer is
 // undefined if it fails.
-function service(file) {
+function service(file: string) {
     const worker = new Worker(file);
-    const waiting = new Map();
+    const waiting = new Map<number, (result: any) => void>();
     let n = 0;
-    const answer = (id, result) => {
+    const answer = (id: number, result?: unknown) => {
         waiting.get(id)?.(result);
         waiting.delete(id);
     };
     worker.onmessage = ({ data }) => answer(data.id, data.result);
     worker.onerror = () => [...waiting.keys()].forEach((id) => answer(id));
-    return (question, transfer = []) =>
-        new Promise((done) => {
+    return (question: object, transfer: Transferable[] = []) =>
+        new Promise<any>((done) => {
             waiting.set(++n, done);
             worker.postMessage({ id: n, ...question }, transfer);
         });
@@ -710,29 +778,30 @@ function finished() {
 
 // Chrome runs toBlob in idle time and can sit on it for seconds, so images are
 // encoded in a worker. toBlob is the fallback.
-let encoder;
+let encoder: EncodeWorker | undefined;
 function getEncoder() {
     if (window.Worker && window.OffscreenCanvas) encoder ??= service("encode.js");
     return encoder;
 }
 
-async function encode(c, type) {
+async function encode(c: HTMLCanvasElement, type: string) {
     const options = { type, quality: 0.92 }; // PNGs ignore the quality
+    const ask = getEncoder();
     let blob;
-    if (getEncoder()) {
+    if (ask) {
         const bitmap = await createImageBitmap(c);
-        blob = await encoder({ bitmap, options }, [bitmap]);
+        blob = await ask({ bitmap, options }, [bitmap]);
     }
-    return blob || new Promise((done) => c.toBlob(done, type, options.quality));
+    return blob || new Promise<Blob | null>((done) => c.toBlob(done, type, options.quality));
 }
 
 // A photo is several times bigger as a PNG, and was a JPEG to begin with.
-const photo = () => doc.layers.find((l) => l.base).asset.blob.type === "image/jpeg";
+const photo = () => doc.layers.find((l) => l.base)!.asset!.blob.type === "image/jpeg";
 
-async function exportStill(type) {
+async function exportStill(type: string) {
     const d = finished();
     const bar = barHeight(d);
-    const full = new Map();
+    const full = new Map<Asset, Picture>();
     for (const { asset } of d.layers) {
         if (asset && asset.reduced && !full.has(asset)) full.set(asset, await decode(asset.blob));
     }
@@ -741,68 +810,69 @@ async function exportStill(type) {
     const c = document.createElement("canvas");
     c.width = Math.floor(d.w * s);
     c.height = Math.floor((d.h + bar) * s);
-    paint(c.getContext("2d"), s, bar, (a) => full.get(a) || a.preview, d);
-    for (const src of full.values()) if (src.close) src.close();
+    paint(c.getContext("2d")!, s, bar, (a) => full.get(a) || a.preview, d);
+    for (const src of full.values()) release(src);
     const blob = await encode(c, type);
     if (!blob) throw new Error("export failed");
     return blob;
 }
 
-const gifWorkers = [];
-const gifWorker = (i) => (gifWorkers[i] ??= service("gif.js"));
+const gifWorkers: GifWorker[] = [];
+const gifWorker = (i: number) => (gifWorkers[i] ??= service("gif.js"));
 
 // When something changes, over one loop of the longest GIF: [time, how long].
-function timeline(gifs) {
+function timeline(gifs: Gif[]) {
     const total = Math.max(...gifs.map((g) => g.total));
-    const times = new Set();
+    const times = new Set<number>();
     for (const g of gifs) {
         for (let loop = 0; loop < total; loop += g.total) {
             for (const start of g.starts) if (loop + start < total) times.add(loop + start);
         }
     }
-    const kept = [];
+    const kept: number[] = [];
     for (const t of [...times].sort((a, b) => a - b)) {
         // Browsers slow down frames shorter than 2/100s.
-        if (!kept.length || (t - kept.at(-1) >= 2 && total - t >= 2)) kept.push(t);
+        if (!kept.length || (t - kept.at(-1)! >= 2 && total - t >= 2)) kept.push(t);
     }
-    return kept.map((t, i) => [t, (kept[i + 1] ?? total) - t]);
+    return kept.map((t, i) => [t, (kept[i + 1] ?? total) - t] as const);
 }
 
-async function exportGIF(progress) {
+async function exportGIF(progress: (percent: number) => void) {
     const d = finished();
     const bar = barHeight(d);
-    const still = !d.layers.find((l) => l.base).asset.gif;
+    const still = !d.layers.find((l) => l.base)!.asset!.gif;
     const s = still ? Math.min(1, GIF_SIDE / Math.max(d.w, d.h + bar)) : 1;
     const w = Math.max(1, Math.round(d.w * s));
     const h = Math.max(1, Math.round((d.h + bar) * s));
-    const surface = (options) => {
+    const surface = (options?: CanvasRenderingContext2DSettings) => {
         const c = document.createElement("canvas");
         c.width = w;
         c.height = h;
-        return c.getContext("2d", options);
+        return c.getContext("2d", options)!;
     };
 
     // Everything between two GIFs never changes, so it's drawn only once.
-    const parts = [];
+    const parts: ({ l: Layer; c?: undefined } | { l?: undefined; c: Context })[] = [];
     for (const l of d.layers) {
-        if (l.asset && l.asset.gif) {
+        if (l.asset?.gif) {
             parts.push({ l });
             continue;
         }
-        if (!parts.length || parts.at(-1).l) parts.push({ c: surface() });
-        paintLayers(parts.at(-1).c, s, bar, (a) => a.preview, [l]);
+        let c = parts.at(-1)?.c;
+        if (!c) parts.push({ c: (c = surface()) });
+        paintLayers(c, s, bar, (a) => a.preview, [l]);
     }
     const gifs = gifsIn(d);
-    const players = new Map(gifs.map((a) => [a, new Player(a.gif)]));
+    const players = new Map(gifs.map((a) => [a as Asset, new Player(a.gif)]));
     const x = surface({ willReadFrequently: true });
-    const compose = (time) => {
+    const compose = (time: number) => {
         x.setTransform(1, 0, 0, 1, 0, 0);
         x.clearRect(0, 0, w, h);
-        for (const [a, player] of players) player.show(frameAt(a.gif, time));
-        paint(x, s, bar, null, { w: d.w, layers: [] });
+        for (const [a, player] of players) player.show(frameAt(a.gif!, time));
+        paint(x, s, bar, (a) => a.preview, { w: d.w, layers: [] });
         for (const { l, c } of parts) {
             if (l) {
-                paintLayers(x, s, bar, (a) => players.get(a).canvas, [l]);
+                paintLayers(x, s, bar, (a) => players.get(a)!.canvas, [l]);
             } else {
                 x.setTransform(1, 0, 0, 1, 0, 0);
                 x.drawImage(c.canvas, 0, 0);
@@ -816,16 +886,16 @@ async function exportGIF(progress) {
 
     // Normally each frame holds only what changed. That can't turn a pixel
     // see-through again, so if one needs to, every frame is written whole.
-    const write = async (whole) => {
-        const chunks = [];
-        const running = new Set();
-        let before = null;
-        let held = null; // the last frame, until we know how long it lasts
-        const send = async () => {
+    const write = async (whole: boolean) => {
+        const chunks: (Uint8Array<ArrayBuffer> | null | undefined)[] = [];
+        const running = new Set<Promise<void>>();
+        let before: Uint32Array | null = null;
+        let held: FrameToWrite | null = null; // the last frame, until we know how long it lasts
+        const send = async (frame: FrameToWrite) => {
             while (running.size >= crew) await Promise.race(running);
             const i = chunks.length;
             chunks.push(null);
-            const job = gifWorker(i % crew)({ frame: held }, [held.pixels]).then((bytes) => {
+            const job = gifWorker(i % crew)({ frame }, [frame.pixels]).then((bytes) => {
                 chunks[i] = bytes;
                 running.delete(job);
             });
@@ -836,7 +906,7 @@ async function exportGIF(progress) {
             const now = compose(time);
             const box = before ? difference(before, now, w, h) : [0, 0, w, h];
             if (!box) {
-                held.delay += delay;
+                held!.delay += delay;
                 continue;
             }
             const [bx, by, bw, bh] = whole ? [0, 0, w, h] : box;
@@ -850,27 +920,27 @@ async function exportGIF(progress) {
                     pixels[o] = !whole && before && now[i] === before[i] ? 0 : now[i];
                 }
             }
-            if (held) await send();
+            if (held) await send(held);
             held = { pixels: pixels.buffer, x: bx, y: by, w: bw, h: bh, delay, disposal: whole ? 2 : 1 };
             before = now;
             progress(Math.round((k / frames.length) * 100));
         }
-        await send();
+        await send(held!);
         await Promise.all(running);
         return chunks;
     };
     const chunks = (await write(false)) || (await write(true));
-    if (!chunks.every(Boolean)) throw new Error("export failed");
+    if (!chunks?.every((c) => !!c)) throw new Error("export failed");
     const head = new Uint8Array([w & 255, w >> 8, h & 255, h >> 8, 0, 0, 0, 0x21, 0xff, 11]);
     const forever = new Uint8Array([3, 1, 0, 0, 0]);
     return new Blob(["GIF89a", head, "NETSCAPE2.0", forever, ...chunks, ";"], { type: "image/gif" });
 }
 
 // The box around every pixel that changed, or null if none did.
-function difference(a, b, w, h) {
+function difference(a: Uint32Array, b: Uint32Array, w: number, h: number): [number, number, number, number] | null {
     let top = 0;
     let bottom = h - 1;
-    const same = (y) => {
+    const same = (y: number) => {
         for (let i = y * w, end = i + w; i < end; i++) if (a[i] !== b[i]) return false;
         return true;
     };
@@ -888,8 +958,8 @@ function difference(a, b, w, h) {
     return [left, top, right - left + 1, bottom - top + 1];
 }
 
-let flashTimer;
-function flash(word) {
+let flashTimer: number | undefined;
+function flash(word: string) {
     clearTimeout(flashTimer);
     $("copy").textContent = `[${word}]`;
     flashTimer = setTimeout(() => ($("copy").textContent = "[copy]"), 1500);
@@ -907,7 +977,7 @@ async function copyImage() {
 }
 
 let saving = false;
-let unsent = null; // on iOS, a finished file waiting for another tap
+let unsent: File | null = null; // on iOS, a finished file waiting for another tap
 
 async function saveImage() {
     if (saving) return;
@@ -920,7 +990,7 @@ async function saveImage() {
             const blob = moving
                 ? await exportGIF((n) => ($("save").textContent = `[saving ${n}%]`))
                 : await exportStill(photo() ? "image/jpeg" : "image/png");
-            const ending = { "image/gif": "gif", "image/jpeg": "jpg" }[blob.type] || "png";
+            const ending = blob.type === "image/gif" ? "gif" : blob.type === "image/jpeg" ? "jpg" : "png";
             file = new File([blob], "meme." + ending, { type: blob.type });
         }
         if (IOS && navigator.canShare && navigator.canShare({ files: [file] })) await share(file);
@@ -933,7 +1003,7 @@ async function saveImage() {
     $("save").textContent = unsent ? "[share]" : "[save]";
 }
 
-function download(file) {
+function download(file: File) {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(file);
     a.download = file.name;
@@ -941,29 +1011,42 @@ function download(file) {
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
-async function share(file) {
+async function share(file: File) {
     try {
         await navigator.share({ files: [file] });
     } catch (e) {
         // A long export outlives the tap that started it, so ask for another.
-        if (e.name === "NotAllowedError") unsent = file;
-        else if (e.name !== "AbortError") throw e;
+        const why = (e as Error).name;
+        if (why === "NotAllowedError") unsent = file;
+        else if (why !== "AbortError") throw e;
     }
 }
 
 /* ---------- drafts ----------
    The current meme is kept in IndexedDB, to survive a refresh. Each open tab
    holds a lock on its own draft, so two tabs never write to the same one. */
-let db = null;
-let draft = null;
-const kept = new Set(); // ids of the images already stored
+interface Draft {
+    time: number;
+    w: number;
+    h: number;
+    sel: number;
+    layers: (TextLayer | (Omit<ImageLayer, "asset"> & { asset: number }))[]; // the asset's id
+}
+interface StoredImage {
+    type: string;
+    bytes: ArrayBuffer;
+}
 
-const result = (request) =>
-    new Promise((done, failed) => {
+let db: IDBDatabase;
+let draft: string | null = null;
+const kept = new Set<number>(); // ids of the images already stored
+
+const result = <T>(request: IDBRequest<T>) =>
+    new Promise<T>((done, failed) => {
         request.onsuccess = () => done(request.result);
         request.onerror = () => failed(request.error);
     });
-const blobsOf = (id) => IDBKeyRange.bound([id], [id, []]);
+const blobsOf = (id: string) => IDBKeyRange.bound([id], [id, []]);
 
 // Runs on every change. Images are only stored once, so it's a tiny write.
 function keepDraft() {
@@ -973,22 +1056,22 @@ function keepDraft() {
         tx.onabort = () => kept.clear();
         const drafts = tx.objectStore("drafts");
         const blobs = tx.objectStore("blobs");
-        const used = new Set();
-        const layers = doc.layers.map((l) => {
+        const used = new Set<number>();
+        const layers: Draft["layers"] = doc.layers.map((l) => {
             if (!l.asset) return l;
             const { id, blob, bytes } = l.asset;
             used.add(id);
-            if (!kept.has(id)) blobs.put({ type: blob.type, bytes }, [draft, id]);
+            if (!kept.has(id)) blobs.put({ type: blob.type, bytes } satisfies StoredImage, [draft!, id]);
             kept.add(id);
             return { ...l, asset: id };
         });
         for (const id of kept) {
             if (!used.has(id)) {
-                blobs.delete([draft, id]);
+                blobs.delete([draft!, id]);
                 kept.delete(id);
             }
         }
-        if (layers.length) drafts.put({ time: Date.now(), w: doc.w, h: doc.h, sel: doc.sel, layers }, draft);
+        if (layers.length) drafts.put({ time: Date.now(), w: doc.w, h: doc.h, sel: doc.sel, layers } satisfies Draft, draft);
         else drafts.delete(draft);
         tx.commit(); // don't wait around, the page may be closing
     } catch {
@@ -997,8 +1080,8 @@ function keepDraft() {
 }
 
 // True if no other tab has it. Held until this tab goes away.
-const hold = (id) =>
-    new Promise((done) => {
+const hold = (id: string) =>
+    new Promise<boolean>((done) => {
         navigator.locks
             .request("draft-" + id, { ifAvailable: true }, (lock) => {
                 done(!!lock);
@@ -1007,7 +1090,7 @@ const hold = (id) =>
             .catch(() => done(false));
     });
 
-function dropDraft(id) {
+function dropDraft(id: string) {
     const tx = db.transaction(["drafts", "blobs"], "readwrite");
     tx.objectStore("drafts").delete(id);
     tx.objectStore("blobs").delete(blobsOf(id));
@@ -1021,9 +1104,12 @@ async function restoreDraft() {
     };
     db = await result(opening);
     const drafts = db.transaction("drafts").objectStore("drafts");
-    const [ids, saved] = await Promise.all([result(drafts.getAllKeys()), result(drafts.getAll())]);
-    const byId = new Map(ids.map((id, i) => [id, saved[i]]));
-    const others = ids.sort((a, b) => byId.get(b).time - byId.get(a).time);
+    const [ids, saved] = await Promise.all([
+        result(drafts.getAllKeys()) as Promise<string[]>,
+        result<Draft[]>(drafts.getAll()),
+    ]);
+    const byId = new Map(ids.map((id, i) => [id, saved[i]!]));
+    const others = ids.sort((a, b) => byId.get(b)!.time - byId.get(a)!.time);
 
     // This tab's own draft, else the latest one no tab has open, else a new one.
     let mine = sessionStorage.getItem("draft");
@@ -1044,7 +1130,7 @@ async function restoreDraft() {
 
     const old = Date.now() - 7 * 24 * 3600 * 1000;
     for (const id of others) {
-        if (id !== mine && byId.get(id).time < old && (await hold(id))) dropDraft(id);
+        if (id !== mine && byId.get(id)!.time < old && (await hold(id))) dropDraft(id);
     }
 
     const found = byId.get(mine);
@@ -1053,33 +1139,33 @@ async function restoreDraft() {
     // A picture too big for this device would crash the tab on every visit, so
     // two crashes in a row drop the draft. Leaving the page isn't a crash.
     const key = "opening-" + mine;
-    const crashes = +localStorage.getItem(key) || 0;
+    const crashes = Number(localStorage.getItem(key));
     const settled = () => localStorage.removeItem(key);
     if (crashes >= 2) {
         settled();
         dropDraft(mine);
         return;
     }
-    localStorage.setItem(key, crashes + 1);
+    localStorage.setItem(key, `${crashes + 1}`);
     addEventListener("pagehide", settled, { once: true });
 
     const blobs = db.transaction("blobs").objectStore("blobs");
-    const wanted = [...new Set(found.layers.map((l) => l.asset).filter(Boolean))];
-    const stored = await Promise.all(wanted.map((id) => result(blobs.get([mine, id]))));
+    const wanted = [...new Set(found.layers.map((l) => l.asset).filter((id) => id !== undefined))];
+    const stored = await Promise.all(wanted.map((id) => result<StoredImage>(blobs.get([mine, id]))));
     nextId = Math.max(nextId, ...wanted, ...found.layers.map((l) => l.id)) + 1;
-    const assets = new Map();
+    const assets = new Map<number, Asset>();
     // Three at a time: a phone may not have room to decode a pile of photos.
     for (let i = 0; i < stored.length; i += 3) {
         const some = stored.slice(i, i + 3).map(({ type, bytes }) => load(new Blob([bytes], { type })));
         for (const [k, asset] of (await Promise.all(some)).entries()) {
-            asset.id = wanted[i + k];
+            asset.id = wanted[i + k]!;
             kept.add(asset.id);
             assets.set(asset.id, asset);
         }
     }
     doc = {
         w: found.w, h: found.h, sel: found.sel,
-        layers: found.layers.map((l) => (l.asset ? { ...l, asset: assets.get(l.asset) } : l)),
+        layers: found.layers.map((l) => (l.type === "image" ? { ...l, asset: assets.get(l.asset)! } : l)),
     };
     history = [clone(doc)];
     at = 0;
@@ -1088,21 +1174,26 @@ async function restoreDraft() {
 }
 
 /* ---------- pointer ---------- */
-function point(e) {
+interface Point {
+    x: number;
+    y: number;
+}
+
+function point(e: MouseEvent): Point {
     const r = stage.getBoundingClientRect();
     return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale - barHeight() };
 }
 
 // Text only catches the pointer where there are words, not across its whole box.
-function wordsWidth(l) {
+function wordsWidth(l: TextLayer) {
     ctx.font = font(l, l.size);
     return Math.max(l.size, ...layout(l).map(([t]) => ctx.measureText(t).width));
 }
 
-function hit(p) {
+function hit(p: Point) {
     const pad = 6 / scale;
     for (let i = doc.layers.length - 1; i >= 0; i--) {
-        const l = doc.layers[i];
+        const l = doc.layers[i]!;
         if (l.base) continue;
         const w = isText(l) && l.id !== doc.sel ? wordsWidth(l) : l.w;
         const x = l.x + (l.w - w) / 2;
@@ -1113,7 +1204,12 @@ function hit(p) {
 /* ---------- sticking ----------
    Edges stick to edges and middles to middles, of the image and every layer.
    A box is { x: [left, middle, right], y: [top, middle, bottom] }. */
-function boxOf(l) {
+type Axis = "x" | "y";
+type Box = Record<Axis, number[]>;
+type Guide = { axis: Axis; at: number; from: number; to: number };
+const axes = ["x", "y"] as const;
+
+function boxOf(l: Layer): Box {
     const w = isText(l) ? wordsWidth(l) : l.w;
     const x = l.x + (l.w - w) / 2;
     const h = heightOf(l);
@@ -1121,7 +1217,10 @@ function boxOf(l) {
 }
 
 // Calls back with every pair of lines close enough to stick.
-function eachNear(box, targets, axis, fn) {
+function eachNear(
+    box: Box, targets: Box[], axis: Axis,
+    fn: (gap: number, i: number, at: number, target: Box) => void,
+) {
     for (const t of targets) {
         for (const i of [0, 1, 2]) {
             for (const j of i === 1 ? [1] : [0, 2]) {
@@ -1133,10 +1232,10 @@ function eachNear(box, targets, axis, fn) {
 }
 
 // Lowest wins: the nearest line, except that text would rather be centred.
-const cost = (l, gap, i) => Math.abs(gap) + (isText(l) && i !== 1 ? SNAP / scale : 0);
+const cost = (l: Layer, gap: number, i: number) => Math.abs(gap) + (isText(l) && i !== 1 ? SNAP / scale : 0);
 
 // How far to shift along an axis to reach the best line.
-function pull(l, box, targets, axis) {
+function pull(l: Layer, box: Box, targets: Box[], axis: Axis) {
     let best = Infinity;
     let by = 0;
     eachNear(box, targets, axis, (gap, i) => {
@@ -1148,9 +1247,9 @@ function pull(l, box, targets, axis) {
 }
 
 // The lines that now match, each long enough to reach what it matches.
-function guidesFor(box, targets, middlesOnly) {
-    const found = new Map();
-    for (const axis of middlesOnly ? ["x"] : ["x", "y"]) {
+function guidesFor(box: Box, targets: Box[], middlesOnly: boolean) {
+    const found = new Map<string, Guide>();
+    for (const axis of middlesOnly ? axes.slice(0, 1) : axes) {
         const across = axis === "x" ? "y" : "x";
         eachNear(box, targets, axis, (gap, i, at, t) => {
             if (Math.abs(gap) * scale > 0.05 || (middlesOnly && i !== 1)) return;
@@ -1164,7 +1263,7 @@ function guidesFor(box, targets, middlesOnly) {
     return [...found.values()];
 }
 
-function caretAt(l, p) {
+function caretAt(l: TextLayer, p: Point) {
     const lines = layout(l);
     const row = Math.max(0, Math.min(lines.length - 1, Math.floor((p.y - l.y) / (l.size * LINE))));
     const [text, start] = lines[row];
@@ -1181,8 +1280,20 @@ function caretAt(l, p) {
     return start + i;
 }
 
-let drag = null;
-let clicked = null;
+interface Drag {
+    l: Layer;
+    h: string | undefined; // the handle, if not the layer itself
+    p: Point;
+    orig: Layer;
+    height: number;
+    lines: Line[] | undefined;
+    moved: boolean;
+    box: Box;
+    targets: Box[];
+    guides: Guide[];
+}
+let drag: Drag | null = null;
+let clicked: TextLayer | null = null;
 
 // Keeps focus in the textarea while using the canvas or toolbar.
 stage.addEventListener("mousedown", (e) => e.preventDefault());
@@ -1194,7 +1305,7 @@ stage.addEventListener("pointerdown", (e) => {
     if (e.button || !e.isPrimary) return;
     clicked = null;
     const p = point(e);
-    const h = e.target.dataset.h;
+    const h = (e.target as HTMLElement).dataset.h;
     const l = h ? selected() : hit(p);
     if (!l) {
         select(0);
@@ -1202,16 +1313,16 @@ stage.addEventListener("pointerdown", (e) => {
     }
     select(l.id);
     stage.setPointerCapture(e.pointerId);
-    drag = { l, h, p, orig: { ...l }, height: heightOf(l), key: isText(l) && layout(l), moved: false,
+    drag = { l, h, p, orig: { ...l }, height: heightOf(l), lines: isText(l) ? layout(l) : undefined, moved: false,
         box: boxOf(l), targets: doc.layers.filter((o) => o !== l && !o.caption).map(boxOf), guides: [] };
 });
 
 stage.addEventListener("pointermove", (e) => {
     if (!drag) {
-        if (!e.target.dataset.h) stage.style.cursor = hit(point(e)) ? "move" : "default";
+        if (!(e.target as HTMLElement).dataset.h) stage.style.cursor = hit(point(e)) ? "move" : "default";
         return;
     }
-    const { l, h, p, orig, height } = drag;
+    const { l, h, p, orig, height, box: start } = drag;
     const q = point(e);
     const dx = q.x - p.x;
     const dy = q.y - p.y;
@@ -1223,11 +1334,11 @@ stage.addEventListener("pointermove", (e) => {
     const targets = e.metaKey || e.ctrlKey ? [] : drag.targets;
 
     if (!h) {
-        const shift = (by, axis) => drag.box[axis].map((v) => v + by);
+        const shift = (by: number, axis: Axis) => start[axis].map((v) => v + by);
         const box = { x: shift(dx, "x"), y: shift(dy, "y") };
         l.x = orig.x + dx + pull(l, box, targets, "x");
         l.y = orig.y + dy + pull(l, box, targets, "y");
-    } else if (h === "e" || h === "w") {
+    } else if (isText(l) && isText(orig) && (h === "e" || h === "w")) {
         // The words rewrap as this moves, so only the middle can stick.
         const side = h === "e" ? 1 : -1;
         const fixed = side > 0 ? orig.x : orig.x + orig.w;
@@ -1251,13 +1362,13 @@ stage.addEventListener("pointermove", (e) => {
         const min = 16 / scale / Math.min(orig.w, height);
         const d = (dx * sx * orig.w + dy * sy * height) / (orig.w ** 2 + height ** 2);
         let f = Math.max(1 + d, min);
-        const grown = (axis) => drag.box[axis].map((v) => fixed[axis] + (v - fixed[axis]) * f);
+        const grown = (axis: Axis) => start[axis].map((v) => fixed[axis] + (v - fixed[axis]) * f);
         const box = { x: grown("x"), y: grown("y") };
         let best = Infinity;
         let stuck = f;
-        for (const axis of ["x", "y"]) {
+        for (const axis of axes) {
             eachNear(box, targets, axis, (gap, i, at) => {
-                const reach = drag.box[axis][i] - fixed[axis];
+                const reach = start[axis][i]! - fixed[axis];
                 const to = (at - fixed[axis]) / reach;
                 if (Math.abs(reach) * scale < 1 || to < min || cost(l, gap, i) >= best) return;
                 best = cost(l, gap, i);
@@ -1266,11 +1377,11 @@ stage.addEventListener("pointermove", (e) => {
         }
         f = stuck;
         l.w = orig.w * f;
-        if (isText(l)) {
+        if (isText(l) && isText(orig)) {
             l.size = orig.size * f;
-            layouts.set(layoutKey(l), drag.key); // same line breaks at any size
-        } else {
-            l.h = orig.h * f;
+            layouts.set(layoutKey(l), drag.lines!); // same line breaks at any size
+        } else if (!isText(l)) {
+            l.h = height * f;
         }
         l.x = sx < 0 ? fixed.x - l.w : fixed.x;
         l.y = sy < 0 ? fixed.y - height * f : fixed.y;
@@ -1311,16 +1422,16 @@ stage.addEventListener("click", (e) => {
 });
 
 /* ---------- layer list ---------- */
-let sorting = null;
+let sorting: { l: Layer; y: number; active: boolean; changed: boolean } | null = null;
 
-const layerOf = (el) => {
+const layerOf = (el: Element) => {
     const li = el.closest("li");
-    return li && doc.layers.find((l) => l.id === +li.dataset.id);
+    return li ? doc.layers.find((l) => l.id === +li.dataset.id!) : undefined;
 };
 
 list.addEventListener("pointerdown", (e) => {
-    if (e.button || !e.isPrimary || e.target.closest(".remove")) return;
-    const l = layerOf(e.target);
+    if (e.button || !e.isPrimary || (e.target as Element).closest(".remove")) return;
+    const l = layerOf(e.target as Element);
     if (!l) return;
     select(l.id);
     sorting = { l, y: e.clientY, active: false, changed: false };
@@ -1347,13 +1458,13 @@ list.addEventListener("pointerup", endSort);
 list.addEventListener("pointercancel", endSort);
 
 list.addEventListener("click", (e) => {
-    const l = layerOf(e.target);
+    const l = layerOf(e.target as Element);
     if (!l) return;
-    if (e.target.closest(".remove")) remove(l);
+    if ((e.target as Element).closest(".remove")) remove(l);
     else select(l.id);
 });
 
-function step(by) {
+function step(by: number) {
     const l = selected();
     if (l && moveLayer(l, doc.layers.indexOf(l) + by)) save();
 }
@@ -1379,6 +1490,10 @@ typing.addEventListener("blur", () => {
     if (document.hasFocus()) stopEditing(); // not when just switching windows
 });
 
+const arrows: Record<string, [number, number]> = {
+    ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+};
+
 addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     const key = e.key.toLowerCase();
@@ -1392,7 +1507,7 @@ addEventListener("keydown", (e) => {
             e.preventDefault();
             saveImage();
         } else if (key === "c" && !e.shiftKey && doc.layers.length) {
-            const words = editing && !l.fresh && typing.selectionStart !== typing.selectionEnd;
+            const words = editing && !l?.fresh && typing.selectionStart !== typing.selectionEnd;
             if (words || (!editing && String(getSelection()))) return;
             e.preventDefault();
             copyImage();
@@ -1405,7 +1520,7 @@ addEventListener("keydown", (e) => {
         return;
     }
     if (e.altKey) return;
-    const arrow = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    const arrow = arrows[e.key];
     if (e.key === "Escape") {
         if (!$("keys").hidden) toggleKeys();
         else select(0);
@@ -1418,7 +1533,7 @@ addEventListener("keydown", (e) => {
         save("nudge" + l.id);
         render();
     } else if (e.key === "Enter") {
-        if (!isText(l) || e.target.tagName === "BUTTON") return;
+        if (!isText(l) || (e.target as Element).tagName === "BUTTON") return;
         e.preventDefault();
         edit(l);
     } else if (commands[key] && (doc.layers.length || key === "i")) {
@@ -1429,7 +1544,7 @@ addEventListener("keydown", (e) => {
 
 // Single keys, for when you're not typing. Listed under [?].
 const repeats = "-_=+jk[]";
-const commands = {
+const commands: Record<string, (e: KeyboardEvent) => void> = {
     t: addText,
     i: () => choose(),
     c: toggleCaption,
@@ -1451,15 +1566,16 @@ const commands = {
 };
 
 // Selects the next layer up or down the list, starting from the top.
-function walk(by) {
+function walk(by: number) {
     const n = doc.layers.length;
-    const i = doc.layers.indexOf(selected());
-    select(doc.layers[i < 0 ? n - 1 : Math.max(0, Math.min(n - 1, i + by))].id);
+    const l = selected();
+    const i = l ? doc.layers.indexOf(l) : -1;
+    select(doc.layers[i < 0 ? n - 1 : Math.max(0, Math.min(n - 1, i + by))]!.id);
 }
 
 function toggleKeys() {
     $("keys").hidden = !$("keys").hidden;
-    $("help").setAttribute("aria-pressed", !$("keys").hidden);
+    $("help").setAttribute("aria-pressed", `${!$("keys").hidden}`);
     render(); // the image has more or less room now
 }
 
@@ -1468,8 +1584,8 @@ if (!/Mac|iP/.test(navigator.userAgent)) {
 }
 
 /* ---------- buttons ---------- */
-const on = (id, fn) => $(id).addEventListener("click", fn);
-const choose = () => $("file").click();
+const on = (id: string, fn: () => void) => $(id).addEventListener("click", fn);
+const choose = () => picker.click();
 on("choose", choose);
 on("add-image", choose);
 on("paste", pasteImage);
@@ -1493,7 +1609,7 @@ addEventListener("resize", render);
 
 save();
 // One at a time, so they stack in order. The last draft goes first.
-let loading = restoreDraft().catch(() => {});
+let loading: Promise<void> = restoreDraft().catch(() => {});
 document.fonts.load("40px Meme").then(() => {
     layouts.clear();
     render();
